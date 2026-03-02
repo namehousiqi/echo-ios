@@ -122,6 +122,4 @@ struct InstructionRow: View {
     }
 }
 
-#Preview {
-    ContentView()
-}
+

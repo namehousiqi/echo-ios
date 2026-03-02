@@ -104,6 +104,4 @@ struct StepRow: View {
     }
 }
 
-#Preview {
-    OnboardingView(isCompleted: .constant(false))
-}
+
