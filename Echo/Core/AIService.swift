@@ -1,24 +1,21 @@
 import Foundation
 
-/// AI 服务 - 火山引擎 VL 模型调用
 enum AIService {
-    /// API 配置
-    // 注意: 生产环境应该将 API Key 存储在 Keychain 中
-    // 这里使用占位符，实际使用时替换
     static var apiKey: String {
         get { UserDefaults.standard.string(forKey: "huoshan_api_key") ?? "" }
         set { UserDefaults.standard.set(newValue, forKey: "huoshan_api_key") }
     }
     
     static let endpoint = "https://ark.cn-beijing.volces.com/api/v3/responses"
+    static let uploadEndpoint = "https://ark.cn-beijing.volces.com/api/v3/files"
     static let model = "doubao-seed-1-6-flash-250828"
     
-    /// AI 错误类型
     enum AIError: Error {
         case noAPIKey
         case networkError
         case invalidResponse
         case contentBlocked
+        case uploadFailed
         
         var defaultReplies: [String] {
             switch self {
@@ -30,29 +27,140 @@ enum AIService {
                 return ["⚠️ AI 处理失败，请稍后重试"]
             case .contentBlocked:
                 return ["🔒 对话包含敏感信息，AI 无法处理"]
+            case .uploadFailed:
+                return ["⚠️ 图片上传失败"]
             }
         }
     }
     
-    /// 生成回复
-    /// - Parameter imageBase64: Base64 编码的图片
-    /// - Returns: 回复字符串数组
-    static func generateReply(imageBase64: String) async throws -> [String] {
-        // 检查 API Key
+    static func uploadImage(imageData: Data) async throws -> String {
         guard !apiKey.isEmpty else {
             throw AIError.noAPIKey
         }
         
-        // 构建请求
+        guard let url = URL(string: uploadEndpoint) else {
+            throw AIError.uploadFailed
+        }
+        
+        let boundary = UUID().uuidString
+        var request = URLRequest(url: url)
+        request.httpMethod = "POST"
+        request.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
+        request.timeoutInterval = 30.0
+        
+        var body = Data()
+        body.append("--\(boundary)\r\n".data(using: .utf8)!)
+        body.append("Content-Disposition: form-data; name=\"purpose\"\r\n\r\n".data(using: .utf8)!)
+        body.append("user_data\r\n".data(using: .utf8)!)
+        body.append("--\(boundary)\r\n".data(using: .utf8)!)
+        body.append("Content-Disposition: form-data; name=\"file\"; filename=\"screenshot.jpg\"\r\n".data(using: .utf8)!)
+        body.append("Content-Type: image/jpeg\r\n\r\n".data(using: .utf8)!)
+        body.append(imageData)
+        body.append("\r\n--\(boundary)--\r\n".data(using: .utf8)!)
+        
+        request.setValue("multipart/form-data; boundary=\(boundary)", forHTTPHeaderField: "Content-Type")
+        request.httpBody = body
+        
+        let (data, response) = try await URLSession.shared.data(for: request)
+        
+        guard let httpResponse = response as? HTTPURLResponse else {
+            throw AIError.uploadFailed
+        }
+        
+        print("Upload response: \(httpResponse.statusCode)")
+        print("Upload data: \(String(data: data, encoding: .utf8) ?? "")")
+        
+        guard httpResponse.statusCode == 200 else {
+            print("Upload failed: status \(httpResponse.statusCode)")
+            throw AIError.uploadFailed
+        }
+        
+        print("Parsing response...")
+        
+        guard let json = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            print("Parse failed: not a dictionary")
+            throw AIError.uploadFailed
+        }
+        
+        let fileId: String?
+        if let fileData = json["data"] as? [String: Any] {
+            fileId = fileData["id"] as? String
+        } else {
+            fileId = json["id"] as? String
+        }
+        
+        guard let validFileId = fileId else {
+            print("Parse failed: no file id found, json: \(json)")
+            throw AIError.uploadFailed
+        }
+        
+        print("Returning fileId: \(validFileId)")
+        return validFileId
+    }
+    
+    static func checkFileReady(fileId: String) async throws -> String? {
+        guard let url = URL(string: "\(uploadEndpoint)/\(fileId)") else {
+            return nil
+        }
+        
+        var request = URLRequest(url: url)
+        request.httpMethod = "GET"
+        request.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
+        
+        let (data, response) = try await URLSession.shared.data(for: request)
+        
+        print("Check file response: \((response as? HTTPURLResponse)?.statusCode ?? 0)")
+        
+        guard let json = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let status = json["status"] as? String else {
+            return nil
+        }
+        
+        print("File status: \(status)")
+        
+        return (status == "ready" || status == "active") ? fileId : nil
+    }
+    
+    static func generateReply(imageData: Data) async throws -> [String] {
+        print("generateReply called, imageData size: \(imageData.count)")
+        
+        guard !apiKey.isEmpty else {
+            print("No API key")
+            throw AIError.noAPIKey
+        }
+        
+        print("Uploading image...")
+        var fileId = try await uploadImage(imageData: imageData)
+        print("Uploaded file_id: \(fileId)")
+        
+        var fileReady = false
+        for i in 0..<10 {
+            try await Task.sleep(nanoseconds: 2_000_000_000)
+            print("Checking file status, attempt \(i+1)")
+            if let readyId = try? await checkFileReady(fileId: fileId) {
+                fileId = readyId
+                fileReady = true
+                print("File ready: \(fileId)")
+                break
+            }
+        }
+        
+        if !fileReady {
+            print("File still processing after waiting, trying anyway...")
+        }
+        
+        print("Calling AI API with file_id: \(fileId)")
+        
         let requestBody: [String: Any] = [
             "model": model,
+            "thinking": ["type": "disabled"],
             "input": [
                 [
                     "role": "user",
                     "content": [
                         [
                             "type": "input_image",
-                            "image_url": "data:image/jpeg;base64,\(imageBase64)"
+                            "file_id": fileId
                         ],
                         [
                             "type": "input_text",
@@ -63,7 +171,6 @@ enum AIService {
             ]
         ]
         
-        // 发送请求
         guard let url = URL(string: endpoint) else {
             throw AIError.invalidResponse
         }
@@ -72,56 +179,89 @@ enum AIService {
         request.httpMethod = "POST"
         request.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.timeoutInterval = 8.0
+        request.timeoutInterval = 30.0
         request.httpBody = try JSONSerialization.data(withJSONObject: requestBody)
         
+        print("Calling AI API with file_id: \(fileId)")
         let (data, response) = try await URLSession.shared.data(for: request)
+        
+        print("AI API response: \((response as? HTTPURLResponse)?.statusCode ?? 0)")
+        print("AI API response data: \(String(data: data, encoding: .utf8) ?? "")")
         
         guard let httpResponse = response as? HTTPURLResponse else {
             throw AIError.networkError
         }
         
-        // 检查内容安全
         if httpResponse.statusCode == 400 {
             throw AIError.contentBlocked
         }
         
         guard httpResponse.statusCode == 200 else {
+            if let errorText = String(data: data, encoding: .utf8) {
+                print("API Error: \(httpResponse.statusCode) - \(errorText)")
+            }
             throw AIError.networkError
         }
         
-        // 解析响应
-        guard let json = try JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let output = json["output"] as? [String: Any],
-              let choices = output["choices"] as? [[String: Any]],
-              let firstChoice = choices.first,
-              let message = firstChoice["message"] as? [String: Any],
-              let content = message["content"] as? [[String: Any]],
-              let textContent = content.first(where: { ($0["type"] as? String) == "output_text" }),
-              let text = textContent["text"] as? String else {
+        print("Parsing AI response...")
+        
+        guard let json = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            print("AI response is not a dictionary")
             throw AIError.invalidResponse
         }
         
-        // 解析 JSON 数组回复
-        return parseReplies(from: text)
+        if let error = json["error"] as? [String: Any] {
+            print("AI error: \(error)")
+            throw AIError.invalidResponse
+        }
+        
+        guard let output = json["output"] as? [[String: Any]] else {
+            print("No output array in response")
+            throw AIError.invalidResponse
+        }
+        
+        var replyText: String?
+        
+        for item in output {
+            if let type = item["type"] as? String, type == "message",
+               let content = item["content"] as? [[String: Any]] {
+                for c in content {
+                    if c["type"] as? String == "output_text",
+                       let text = c["text"] as? String {
+                        replyText = text
+                        break
+                    }
+                }
+            }
+            if replyText != nil { break }
+        }
+        
+        guard let validText = replyText else {
+            print("No text found in output")
+            throw AIError.invalidResponse
+        }
+        
+        print("AI response text: \(validText)")
+        
+        return parseReplies(from: validText)
     }
     
-    /// 解析回复文本为字符串数组
     private static func parseReplies(from text: String) -> [String] {
-        // 尝试解析 JSON 数组
         if let data = text.data(using: .utf8),
            let array = try? JSONSerialization.jsonObject(with: data) as? [String] {
             return array
         }
-        
-        // 如果不是 JSON 格式，返回原始文本
         return [text]
     }
 }
 
-/// System Prompt 模板
 enum SystemPrompt {
-    static let systemPrompt = """
+    static var userPrompt: String {
+        get { UserDefaults.standard.string(forKey: "system_prompt") ?? defaultPrompt }
+        set { UserDefaults.standard.set(newValue, forKey: "system_prompt") }
+    }
+    
+    static let defaultPrompt = """
     你是一个顶级的高情商沟通专家。我将给你一张手机聊天截图。
     
     请严格按照以下步骤处理：
@@ -152,6 +292,4 @@ enum SystemPrompt {
     - 不要使用网络用语
     - 保持自然对话感
     """
-    
-    static let userPrompt = "这是聊天截图，请生成回复建议。"
 }

@@ -1,15 +1,13 @@
 import AppIntents
 import UIKit
 
-/// 生成智能回复的 App Intent
-/// 供 iOS 快捷指令调用
 struct GenerateReplyIntent: AppIntent {
     static var title: LocalizedStringResource = "生成智能回复"
-    static var description = IntentDescription("分析聊天截图，生成智能回复建议")
+    static var description = IntentDescription("分析聊天截图，生成回复并复制")
     
     static var openAppWhenRun: Bool = false
     
-    @Parameter(title: "截图", description: "需要分析的聊天截图")
+    @Parameter(title: "截图")
     var image: IntentFile?
     
     static var parameterSummary: some ParameterSummary {
@@ -18,28 +16,37 @@ struct GenerateReplyIntent: AppIntent {
     
     @MainActor
     func perform() async throws -> some IntentResult & ReturnsValue<[String]> {
-        // 1. 检查是否有图片
-        guard let imageFile = image,
-              let imageData = try? Data(contentsOf: imageFile.fileURL),
-              let uiImage = UIImage(data: imageData) else {
-            return .result(value: ["⚠️ 图片读取失败，请重试"])
+        guard let imageFile = image else {
+            return .result(value: ["⚠️ 未收到截图"])
         }
         
-        // 2. 图片压缩
-        let compressedImage = ImageProcessor.compress(image: uiImage, maxEdge: 1024)
-        guard let compressed = compressedImage,
-              let imageBase64 = compressed.jpegData(compressionQuality: 0.8)?.base64EncodedString() else {
+        let imageData = imageFile.data
+        
+        guard !imageData.isEmpty else {
+            return .result(value: ["⚠️ 图片数据为空"])
+        }
+        
+        guard let uiImage = UIImage(data: imageData),
+              let compressed = ImageProcessor.compress(image: uiImage, maxEdge: 1024),
+              let compressedData = compressed.jpegData(compressionQuality: 0.8) else {
             return .result(value: ["⚠️ 图片处理失败"])
         }
         
-        // 3. 调用 AI 生成回复
+        let apiKey = UserDefaults.standard.string(forKey: "huoshan_api_key") ?? ""
+        if apiKey.isEmpty {
+            return .result(value: ["⚠️ 请先在 App 内设置 API Key"])
+        }
+        
         do {
-            let replies = try await AIService.generateReply(imageBase64: imageBase64)
+            let replies = try await AIService.generateReply(imageData: compressedData)
+            if let first = replies.first {
+                UIPasteboard.general.string = first
+            }
             return .result(value: replies)
         } catch let error as AIService.AIError {
             return .result(value: error.defaultReplies)
         } catch {
-            return .result(value: ["⚠️ 网络开小差了，请再敲两下重试"])
+            return .result(value: ["⚠️ 错误: \(error.localizedDescription)"])
         }
     }
 }
