@@ -8,9 +8,83 @@ struct SettingsView: View {
     @State private var showAlert: Bool = false
     @State private var alertMessage: String = ""
     
+    // Local LLM Settings
+    @State private var llmMode: LLMRouter.Mode = .local
+    @ObservedObject var modelManager = ModelManager.shared
+    
     var body: some View {
         NavigationView {
             Form {
+                // AI Mode Section
+                Section {
+                    Picker("AI 模式", selection: $llmMode) {
+                        ForEach(LLMRouter.Mode.allCases, id: \.self) { mode in
+                            Text(mode.displayName).tag(mode)
+                        }
+                    }
+                    .onChange(of: llmMode) { _, newValue in
+                        LLMRouter.shared.mode = newValue
+                    }
+                    
+                    // Service Status
+                    let status = LLMRouter.shared.getServiceStatus()
+                    HStack {
+                        Text("本地模型")
+                        Spacer()
+                        if status.localAvailable {
+                            Image(systemName: "checkmark.circle.fill")
+                                .foregroundColor(.green)
+                        } else {
+                            Image(systemName: "xmark.circle")
+                                .foregroundColor(.red)
+                        }
+                    }
+                    
+                    HStack {
+                        Text("云端 API")
+                        Spacer()
+                        if status.cloudAvailable {
+                            Image(systemName: "checkmark.circle.fill")
+                                .foregroundColor(.green)
+                        } else {
+                            Image(systemName: "xmark.circle")
+                                .foregroundColor(.red)
+                        }
+                    }
+                } header: {
+                    Text("AI 模式")
+                } footer: {
+                    Text("本地优先：优先使用本地模型，失败时自动切换云端\n云端优先：优先使用云端 API，失败时自动切换本地\n仅本地：只使用本地模型")
+                }
+                
+                // Local Model Section
+                Section {
+                    if let currentModel = modelManager.currentModel {
+                        HStack {
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(currentModel.name)
+                                    .font(.headline)
+                                Text(currentModel.parameterSize)
+                                    .font(.caption)
+                                    .foregroundColor(.secondary)
+                            }
+                            Spacer()
+                            Image(systemName: "checkmark.circle.fill")
+                                .foregroundColor(.green)
+                        }
+                    } else {
+                        Text("未选择模型")
+                            .foregroundColor(.secondary)
+                    }
+                    
+                    NavigationLink(destination: ModelManagementView()) {
+                        Text("管理模型")
+                    }
+                } header: {
+                    Text("本地模型")
+                }
+                
+                // Cloud API Section
                 Section {
                     VStack(alignment: .leading, spacing: 8) {
                         Text("火山引擎 API Key")
@@ -35,9 +109,12 @@ struct SettingsView: View {
                     }
                     .disabled(apiKey.isEmpty || isVerifying)
                 } header: {
-                    Text("API 配置")
+                    Text("云端 API (可选)")
+                } footer: {
+                    Text("配置云端 API 作为本地模型的备用方案")
                 }
                 
+                // API Status
                 Section {
                     HStack {
                         Text("API Key 状态")
@@ -60,9 +137,10 @@ struct SettingsView: View {
                         }
                     }
                 } header: {
-                    Text("状态")
+                    Text("API 状态")
                 }
                 
+                // Test API
                 Section {
                     Button(action: testAPI) {
                         HStack {
@@ -89,6 +167,7 @@ struct SettingsView: View {
                     Text("测试")
                 }
                 
+                // Prompt Section
                 Section {
                     VStack(alignment: .leading, spacing: 8) {
                         Text("提示词配置")
@@ -113,6 +192,7 @@ struct SettingsView: View {
                     Text("提示词")
                 }
                 
+                // Help Links
                 Section {
                     Link("获取火山引擎 API Key", destination: URL(string: "https://www.volcengine.com/docs/82379")!)
                         .foregroundColor(.blue)
@@ -123,14 +203,15 @@ struct SettingsView: View {
                     Text("帮助")
                 }
                 
+                // About
                 Section {
                     VStack(alignment: .leading, spacing: 8) {
                         Text("关于 Echo")
                             .font(.headline)
-                        Text("版本: 1.0.0")
+                        Text("版本: 1.1.0")
                             .font(.subheadline)
                             .foregroundColor(.secondary)
-                        Text("背部敲击无痕回复 - 利用 AI 生成智能回复")
+                        Text("本地大模型支持 - 保护隐私，离线可用")
                             .font(.caption)
                             .foregroundColor(.secondary)
                     }
@@ -138,7 +219,7 @@ struct SettingsView: View {
             }
             .navigationTitle("设置")
             .onAppear {
-                loadAPIKey()
+                loadSettings()
             }
             .alert("提示", isPresented: $showAlert) {
                 Button("确定", role: .cancel) { }
@@ -148,8 +229,9 @@ struct SettingsView: View {
         }
     }
     
-    func loadAPIKey() {
+    func loadSettings() {
         apiKey = UserDefaults.standard.string(forKey: "huoshan_api_key") ?? ""
+        llmMode = LLMRouter.shared.mode
         
         let defaultPrompt = """
         你是一个顶级的高情商沟通专家。我将给你一张手机聊天截图。
@@ -192,10 +274,8 @@ struct SettingsView: View {
         isVerifying = true
         verificationResult = nil
         
-        // 保存到 UserDefaults
         UserDefaults.standard.set(apiKey, forKey: "huoshan_api_key")
         
-        // 验证 API Key 是否有效
         Task {
             do {
                 let testRequest: [String: Any] = [
@@ -204,10 +284,7 @@ struct SettingsView: View {
                         [
                             "role": "user",
                             "content": [
-                                [
-                                    "type": "input_text",
-                                    "text": "hi"
-                                ]
+                                ["type": "input_text", "text": "hi"]
                             ]
                         ]
                     ]
@@ -257,10 +334,7 @@ struct SettingsView: View {
                         [
                             "role": "user",
                             "content": [
-                                [
-                                    "type": "input_text",
-                                    "text": "hi"
-                                ]
+                                ["type": "input_text", "text": "hi"]
                             ]
                         ]
                     ]
@@ -296,4 +370,6 @@ struct SettingsView: View {
     }
 }
 
-
+#Preview {
+    SettingsView()
+}

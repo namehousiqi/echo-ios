@@ -10,12 +10,47 @@ targets:
     type: application
     platform: iOS
     sources:
-      - Echo
+      - path: Echo
+        excludes:
+          - "**/.DS_Store"
+          - "**/llama_bridge.c"
+          - "**/llama_bridge.h"
     settings:
       base:
         INFOPLIST_FILE: Echo/Info.plist
         PRODUCT_BUNDLE_IDENTIFIER: com.echo.app
-        MARKETING_VERSION: "1.0.0"
-        CURRENT_PROJECT_VERSION: "1"
+        MARKETING_VERSION: "1.1.0"
+        CURRENT_PROJECT_VERSION: "2"
         SWIFT_VERSION: "5.0"
         TARGETED_DEVICE_FAMILY: "1"
+        
+        # Enable Metal for llama.cpp acceleration
+        METAL_LIBRARY_FILE_BASE: default
+        
+        # Enable background modes for model download
+        UIBackgroundModes: ["fetch", "processing"]
+        
+        # Swift settings
+        SWIFT_STRICT_CONCURRENCY: minimal
+        
+        # Code signing
+        CODE_SIGN_STYLE: Automatic
+        DEVELOPMENT_TEAM: ""
+        
+        # Build settings
+        DEBUG_INFORMATION_FORMAT: dwarf-with-dsym
+        ENABLE_BITCODE: NO
+        
+    dependencies:
+      - sdk: Metal.framework
+      - sdk: Foundation.framework
+      - sdk: UIKit.framework
+      - sdk: Combine.framework
+      - sdk: CryptoKit.framework
+      
+packages:
+  # No external packages - using local stub implementation
+  # For production:
+  # 1. Download prebuilt llama.cpp iOS library, OR
+  # 2. Build llama.cpp from source as static library
+  # 3. Add the .a file to project and link

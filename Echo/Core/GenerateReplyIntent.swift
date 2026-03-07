@@ -32,21 +32,20 @@ struct GenerateReplyIntent: AppIntent {
             return .result(value: ["⚠️ 图片处理失败"])
         }
         
-        let apiKey = UserDefaults.standard.string(forKey: "huoshan_api_key") ?? ""
-        if apiKey.isEmpty {
-            return .result(value: ["⚠️ 请先在 App 内设置 API Key"])
+        // Check if any AI service is available
+        let status = LLMRouter.shared.getServiceStatus()
+        if !status.localAvailable && !status.cloudAvailable {
+            return .result(value: ["⚠️ 请先下载模型或配置 API Key"])
         }
         
-        do {
-            let replies = try await AIService.generateReply(imageData: compressedData)
-            if let first = replies.first {
-                UIPasteboard.general.string = first
-            }
-            return .result(value: replies)
-        } catch let error as AIService.AIError {
-            return .result(value: error.defaultReplies)
-        } catch {
-            return .result(value: ["⚠️ 错误: \(error.localizedDescription)"])
+        // Use LLMRouter to handle local/cloud selection
+        let replies = await LLMRouter.generateReplyForIntent(imageData: compressedData)
+        
+        // Copy first reply to clipboard
+        if let first = replies.first, !first.hasPrefix("⚠️") {
+            UIPasteboard.general.string = first
         }
+        
+        return .result(value: replies)
     }
 }
